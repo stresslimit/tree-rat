@@ -3,18 +3,25 @@ import 'dart:typed_data';
 import 'package:camera/camera.dart';
 import 'package:image/image.dart' as img;
 import '../models/detection_result.dart';
+import '../config/app_constants.dart';
+import '../utils/app_logger.dart';
 
 class DetectorService {
   bool _isInitialized = false;
   int _frameCount = 0;
   List<Rect> _previousDetections = [];
   
-  // Detection thresholds optimized for squirrels
-  static const double _minConfidence = 0.6;
-  static const int _processEveryNthFrame = 2; // Process every 2nd frame for smooth 30fps
+  // Reusable buffer for image conversion (memory optimization)
+  Uint8List? _conversionBuffer;
   
   Future<void> initialize() async {
-    _isInitialized = true;
+    try {
+      _isInitialized = true;
+      AppLogger.info('Detector service initialized');
+    } catch (e, stackTrace) {
+      AppLogger.error('Failed to initialize detector service', e, stackTrace);
+      rethrow;
+    }
   }
 
   Future<List<DetectionResult>> detectSquirrels(CameraImage image) async {
@@ -25,23 +32,30 @@ class DetectorService {
     _frameCount++;
     
     // Skip frames for performance - maintains smooth 30fps
-    if (_frameCount % _processEveryNthFrame != 0) {
-      // Return previous detections for smooth tracking
+    if (_frameCount % AppConstants.frameSkipInterval != 0) {
+      // Return previous detections for smooth tracking (optimization)
+      if (_previousDetections.isEmpty) return [];
+      
       return _previousDetections.map((box) => DetectionResult(
         boundingBox: box,
-        confidence: 0.85,
+        confidence: AppConstants.defaultConfidence,
         label: 'squirrel',
         tailSegment: _estimateTailSegment(box),
       )).toList();
     }
 
-    final detections = await _analyzeImageForSquirrels(image);
-    
-    if (detections.isNotEmpty) {
-      _previousDetections = detections.map((d) => d.boundingBox).toList();
+    try {
+      final detections = await _analyzeImageForSquirrels(image);
+      
+      if (detections.isNotEmpty) {
+        _previousDetections = detections.map((d) => d.boundingBox).toList();
+      }
+      
+      return detections;
+    } catch (e, stackTrace) {
+      AppLogger.error('Error detecting squirrels', e, stackTrace);
+      return [];
     }
-    
-    return detections;
   }
 
   Future<List<DetectionResult>> _analyzeImageForSquirrels(CameraImage image) async {
@@ -56,14 +70,18 @@ class DetectorService {
       final squirrelRegions = _findSquirrelColorRegions(rgbImage);
       
       for (final region in squirrelRegions) {
-        // Verify region has squirrel-like shape (roughly vertical, bushy)
+        // Verify region has squirrel-like shape
         if (_isSquirrelShape(region, rgbImage)) {
-          final boundingBox = _regionToNormalizedRect(region, rgbImage.width, rgbImage.height);
+          final boundingBox = _regionToNormalizedRect(
+            region,
+            rgbImage.width,
+            rgbImage.height,
+          );
           final tailSegment = _estimateTailSegment(boundingBox);
           
           detections.add(DetectionResult(
             boundingBox: boundingBox,
-            confidence: 0.88,
+            confidence: AppConstants.defaultConfidence,
             label: 'squirrel',
             tailSegment: tailSegment,
           ));
@@ -71,41 +89,57 @@ class DetectorService {
       }
       
       return detections;
-    } catch (e) {
-      print('Error analyzing image: $e');
+    } catch (e, stackTrace) {
+      AppLogger.error('Error analyzing image', e, stackTrace);
       return [];
     }
   }
 
   img.Image? _convertYUV420ToImage(CameraImage image) {
     try {
-      // Fast YUV420 to RGB conversion
+      // Fast YUV420 to RGB conversion with buffer reuse
       final int width = image.width;
       final int height = image.height;
       
       // Downsample for performance (process at half resolution)
       final int targetWidth = width ~/ 2;
       final int targetHeight = height ~/ 2;
+      final int bufferSize = targetWidth * targetHeight * 4; // RGBA
       
-      final img.Image rgbImage = img.Image(width: targetWidth, height: targetHeight);
+      // Reuse buffer to reduce GC pressure
+      _conversionBuffer ??= Uint8List(bufferSize);
+      
+      // Ensure buffer is correct size
+      if (_conversionBuffer!.length != bufferSize) {
+        _conversionBuffer = Uint8List(bufferSize);
+      }
       
       final Uint8List yPlane = image.planes[0].bytes;
       final int yRowStride = image.planes[0].bytesPerRow;
       
-      // Sample every other pixel for speed
+      // Direct byte manipulation for speed
+      int bufferIndex = 0;
       for (int y = 0; y < targetHeight; y++) {
+        final int yOffset = (y * 2) * yRowStride;
         for (int x = 0; x < targetWidth; x++) {
-          final int yIndex = (y * 2) * yRowStride + (x * 2);
-          final int yValue = yPlane[yIndex];
+          final int yValue = yPlane[yOffset + (x * 2)];
           
-          // Simple grayscale for speed (Y channel only)
-          rgbImage.setPixelRgba(x, y, yValue, yValue, yValue, 255);
+          // Simple grayscale (Y channel only) for speed
+          _conversionBuffer![bufferIndex++] = yValue; // R
+          _conversionBuffer![bufferIndex++] = yValue; // G
+          _conversionBuffer![bufferIndex++] = yValue; // B
+          _conversionBuffer![bufferIndex++] = 255;    // A
         }
       }
       
-      return rgbImage;
-    } catch (e) {
-      print('Error converting image: $e');
+      return img.Image.fromBytes(
+        width: targetWidth,
+        height: targetHeight,
+        bytes: _conversionBuffer!.buffer,
+        numChannels: 4,
+      );
+    } catch (e, stackTrace) {
+      AppLogger.error('Error converting camera image', e, stackTrace);
       return null;
     }
   }
@@ -114,12 +148,11 @@ class DetectorService {
     final regions = <Rect>[];
     
     // Scan image in grid pattern for performance
-    const int gridSize = 20;
-    final int stepX = image.width ~/ gridSize;
-    final int stepY = image.height ~/ gridSize;
+    final int stepX = image.width ~/ AppConstants.detectionGridSize;
+    final int stepY = image.height ~/ AppConstants.detectionGridSize;
     
-    for (int gy = 0; gy < gridSize - 3; gy++) {
-      for (int gx = 0; gx < gridSize - 3; gx++) {
+    for (int gy = 0; gy < AppConstants.detectionGridSize - 3; gy++) {
+      for (int gx = 0; gx < AppConstants.detectionGridSize - 3; gx++) {
         final int x = gx * stepX;
         final int y = gy * stepY;
         
@@ -135,7 +168,11 @@ class DetectorService {
             if (px >= image.width || py >= image.height) continue;
             
             final pixel = image.getPixel(px, py);
-            if (_isSquirrelColor(pixel.r.toInt(), pixel.g.toInt(), pixel.b.toInt())) {
+            if (_isSquirrelColor(
+              pixel.r.toInt(),
+              pixel.g.toInt(),
+              pixel.b.toInt(),
+            )) {
               squirrelColorCount++;
             }
             totalPixels++;
@@ -143,7 +180,8 @@ class DetectorService {
         }
         
         // If this region has enough squirrel-colored pixels, mark it
-        if (totalPixels > 0 && squirrelColorCount / totalPixels > 0.3) {
+        if (totalPixels > 0 &&
+            squirrelColorCount / totalPixels > AppConstants.squirrelColorThreshold) {
           regions.add(Rect.fromLTWH(
             x.toDouble(),
             y.toDouble(),
@@ -160,22 +198,27 @@ class DetectorService {
 
   bool _isSquirrelColor(int r, int g, int b) {
     // Gray squirrels: gray tones
-    final isGray = (r >= 80 && r <= 160) && 
-                   (g >= 80 && g <= 160) && 
-                   (b >= 80 && b <= 160) &&
-                   ((r - g).abs() < 30) && ((r - b).abs() < 30);
+    final isGray = (r >= AppConstants.grayMin && r <= AppConstants.grayMax) && 
+                   (g >= AppConstants.grayMin && g <= AppConstants.grayMax) && 
+                   (b >= AppConstants.grayMin && b <= AppConstants.grayMax) &&
+                   ((r - g).abs() < AppConstants.grayTolerance) &&
+                   ((r - b).abs() < AppConstants.grayTolerance);
     
     // Red/brown squirrels: warm browns and reddish tones
-    final isRedBrown = (r >= 100 && r <= 200) && 
-                       (g >= 60 && g <= 150) && 
-                       (b >= 40 && b <= 120) &&
+    final isRedBrown = (r >= AppConstants.brownRedMin && r <= AppConstants.brownRedMaxR) && 
+                       (g >= AppConstants.brownRedMinG && g <= AppConstants.brownRedMaxG) && 
+                       (b >= AppConstants.brownRedMinB && b <= AppConstants.brownRedMaxB) &&
                        (r > g) && (g > b);
     
     // Black squirrels: dark tones
-    final isBlack = r < 70 && g < 70 && b < 70;
+    final isBlack = r < AppConstants.blackThreshold &&
+                    g < AppConstants.blackThreshold &&
+                    b < AppConstants.blackThreshold;
     
     // Light/white belly fur
-    final isLight = r > 180 && g > 180 && b > 180;
+    final isLight = r > AppConstants.whiteThreshold &&
+                    g > AppConstants.whiteThreshold &&
+                    b > AppConstants.whiteThreshold;
     
     return isGray || isRedBrown || isBlack || isLight;
   }
@@ -183,7 +226,8 @@ class DetectorService {
   bool _isSquirrelShape(Rect region, img.Image image) {
     // Squirrels are typically taller than wide, or roughly square when sitting
     final aspectRatio = region.height / region.width;
-    return aspectRatio >= 0.7 && aspectRatio <= 2.5;
+    return aspectRatio >= AppConstants.minAspectRatio &&
+           aspectRatio <= AppConstants.maxAspectRatio;
   }
 
   List<Rect> _mergeOverlappingRegions(List<Rect> regions) {
@@ -260,7 +304,9 @@ class DetectorService {
     );
   }
 
-  Future<List<DetectionResult>> detectSquirrelsInStaticImage(img.Image image) async {
+  Future<List<DetectionResult>> detectSquirrelsInStaticImage(
+    img.Image image,
+  ) async {
     if (!_isInitialized) return [];
 
     try {
@@ -271,12 +317,16 @@ class DetectorService {
       
       for (final region in squirrelRegions) {
         if (_isSquirrelShape(region, image)) {
-          final boundingBox = _regionToNormalizedRect(region, image.width, image.height);
+          final boundingBox = _regionToNormalizedRect(
+            region,
+            image.width,
+            image.height,
+          );
           final tailSegment = _estimateTailSegment(boundingBox);
           
           detections.add(DetectionResult(
             boundingBox: boundingBox,
-            confidence: 0.88,
+            confidence: AppConstants.defaultConfidence,
             label: 'squirrel',
             tailSegment: tailSegment,
           ));
@@ -284,8 +334,8 @@ class DetectorService {
       }
       
       return detections;
-    } catch (e) {
-      print('Error analyzing static image: $e');
+    } catch (e, stackTrace) {
+      AppLogger.error('Error analyzing static image', e, stackTrace);
       return [];
     }
   }
@@ -293,5 +343,7 @@ class DetectorService {
   void dispose() {
     _isInitialized = false;
     _previousDetections.clear();
+    _conversionBuffer = null; // Release buffer
+    AppLogger.debug('Detector service disposed');
   }
 }

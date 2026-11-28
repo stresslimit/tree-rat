@@ -1,17 +1,22 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:camera/camera.dart';
 import 'screens/camera_screen.dart';
+import 'utils/app_logger.dart';
 
 List<CameraDescription> cameras = [];
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   
-  // Get available cameras
   try {
     cameras = await availableCameras();
-  } catch (e) {
-    print('Error initializing cameras: $e');
+    AppLogger.info('Found ${cameras.length} camera(s)');
+  } on CameraException catch (e, stackTrace) {
+    AppLogger.error('Camera initialization error', e, stackTrace);
+    cameras = [];
+  } catch (e, stackTrace) {
+    AppLogger.error('Unexpected error initializing cameras', e, stackTrace);
+    cameras = [];
   }
   
   runApp(const TreeRatApp());

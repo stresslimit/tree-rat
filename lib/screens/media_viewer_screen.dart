@@ -1,12 +1,13 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 import 'package:image/image.dart' as img;
 import 'package:video_player/video_player.dart';
 import '../services/detector_service.dart';
 import '../models/detection_result.dart';
+import '../utils/app_logger.dart';
+import '../utils/texture_generator.dart';
 
 class MediaViewerScreen extends StatefulWidget {
   final File mediaFile;
@@ -29,16 +30,31 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   ui.Image? _processedImage;
   VideoPlayerController? _videoController;
   bool _isProcessing = false;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
-    _initializeDetector();
-    _loadRatTailTexture();
-    if (widget.isVideo) {
-      _initializeVideo();
-    } else {
-      _processImage();
+    _initialize();
+  }
+
+  Future<void> _initialize() async {
+    try {
+      await Future.wait([
+        _initializeDetector(),
+        _loadRatTailTexture(),
+      ]);
+
+      if (widget.isVideo) {
+        await _initializeVideo();
+      } else {
+        await _processImage();
+      }
+    } catch (e, stackTrace) {
+      AppLogger.error('Failed to initialize media viewer', e, stackTrace);
+      setState(() {
+        _error = 'Failed to load media';
+      });
     }
   }
 
@@ -48,73 +64,35 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   }
 
   Future<void> _loadRatTailTexture() async {
-    // Same rat tail texture as camera screen
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder);
-    
-    const tailWidth = 60.0;
-    const tailLength = 400.0;
-    
-    final basePaint = Paint()
-      ..color = const Color(0xFFE8B4B8)
-      ..style = PaintingStyle.fill;
-    
-    final tailPath = Path();
-    tailPath.moveTo(tailWidth / 2, 0);
-    
-    for (double i = 0; i <= tailLength; i += 2) {
-      final progress = i / tailLength;
-      final width = tailWidth * (1 - progress * 0.85);
-      final curve = 10 * math.sin(progress * 3.14159);
-      
-      if (i == 0) {
-        tailPath.lineTo(-width / 2 + curve, i);
-      } else {
-        tailPath.lineTo(-width / 2 + curve, i);
-      }
+    _ratTailTexture = await TextureGenerator.generateRatTailTexture();
+    if (_ratTailTexture == null) {
+      AppLogger.warning('Failed to generate rat tail texture');
     }
-    
-    for (double i = tailLength; i >= 0; i -= 2) {
-      final progress = i / tailLength;
-      final width = tailWidth * (1 - progress * 0.85);
-      final curve = 10 * math.sin(progress * 3.14159);
-      tailPath.lineTo(width / 2 + curve, i);
-    }
-    
-    tailPath.close();
-    canvas.drawPath(tailPath, basePaint);
-    
-    final ringPaint = Paint()
-      ..color = const Color(0xFFD09098)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5;
-    
-    for (double i = 20; i < tailLength; i += 15) {
-      final progress = i / tailLength;
-      final width = tailWidth * (1 - progress * 0.85);
-      final curve = 10 * math.sin(progress * 3.14159);
-      
-      canvas.drawLine(
-        Offset(-width / 2 + curve + tailWidth / 2, i),
-        Offset(width / 2 + curve + tailWidth / 2, i),
-        ringPaint,
-      );
-    }
-    
-    final picture = recorder.endRecording();
-    _ratTailTexture = await picture.toImage(100, 400);
   }
 
   Future<void> _initializeVideo() async {
-    _videoController = VideoPlayerController.file(widget.mediaFile);
-    await _videoController!.initialize();
-    setState(() {});
+    try {
+      _videoController = VideoPlayerController.file(widget.mediaFile);
+      await _videoController!.initialize();
+      if (mounted) {
+        setState(() {});
+      }
+      AppLogger.info('Video initialized successfully');
+    } catch (e, stackTrace) {
+      AppLogger.error('Error initializing video', e, stackTrace);
+      setState(() {
+        _error = 'Failed to load video';
+      });
+    }
   }
 
   Future<void> _processImage() async {
     if (_isProcessing) return;
     
-    setState(() => _isProcessing = true);
+    setState(() {
+      _isProcessing = true;
+      _error = null;
+    });
     
     try {
       // Load image file
@@ -122,36 +100,50 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
       final image = img.decodeImage(bytes);
       
       if (image == null) {
-        print('Failed to decode image');
-        setState(() => _isProcessing = false);
-        return;
+        throw Exception('Failed to decode image');
       }
 
-      // Convert to camera-like format for detection
+      // Detect squirrels
       final detections = await _detectSquirrelsInImage(image);
       
       // Create processed image with overlays
       final processedImg = await _createProcessedImage(image, detections);
       
-      setState(() {
-        _detections = detections;
-        _processedImage = processedImg;
-        _isProcessing = false;
-      });
-    } catch (e) {
-      print('Error processing image: $e');
-      setState(() => _isProcessing = false);
+      if (mounted) {
+        setState(() {
+          _detections = detections;
+          _processedImage = processedImg;
+          _isProcessing = false;
+        });
+      }
+      
+      AppLogger.info('Image processed: ${detections.length} detection(s)');
+    } catch (e, stackTrace) {
+      AppLogger.error('Error processing image', e, stackTrace);
+      if (mounted) {
+        setState(() {
+          _isProcessing = false;
+          _error = 'Failed to process image';
+        });
+      }
     }
   }
 
   Future<List<DetectionResult>> _detectSquirrelsInImage(img.Image image) async {
     if (_detectorService == null) return [];
     
-    // Use the same detection logic but on a static image
-    return await _detectorService!.detectSquirrelsInStaticImage(image);
+    try {
+      return await _detectorService!.detectSquirrelsInStaticImage(image);
+    } catch (e, stackTrace) {
+      AppLogger.error('Error detecting squirrels in image', e, stackTrace);
+      return [];
+    }
   }
 
-  Future<ui.Image> _createProcessedImage(img.Image sourceImage, List<DetectionResult> detections) async {
+  Future<ui.Image> _createProcessedImage(
+    img.Image sourceImage,
+    List<DetectionResult> detections,
+  ) async {
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
     
@@ -162,7 +154,10 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     canvas.drawImage(uiImage, Offset.zero, Paint());
     
     // Draw detections and rat tails
-    final size = Size(sourceImage.width.toDouble(), sourceImage.height.toDouble());
+    final size = Size(
+      sourceImage.width.toDouble(),
+      sourceImage.height.toDouble(),
+    );
     _drawDetections(canvas, size, detections);
     
     final picture = recorder.endRecording();
@@ -185,7 +180,11 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     return completer.future;
   }
 
-  void _drawDetections(Canvas canvas, Size size, List<DetectionResult> detections) {
+  void _drawDetections(
+    Canvas canvas,
+    Size size,
+    List<DetectionResult> detections,
+  ) {
     final paint = Paint()
       ..color = Colors.green.withValues(alpha: 0.5)
       ..style = PaintingStyle.stroke
@@ -231,8 +230,12 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
 
         canvas.drawImageRect(
           _ratTailTexture!,
-          Rect.fromLTWH(0, 0, _ratTailTexture!.width.toDouble(), 
-                       _ratTailTexture!.height.toDouble()),
+          Rect.fromLTWH(
+            0,
+            0,
+            _ratTailTexture!.width.toDouble(),
+            _ratTailTexture!.height.toDouble(),
+          ),
           tailRect,
           Paint()
             ..filterQuality = FilterQuality.high
@@ -244,6 +247,9 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
 
   @override
   void dispose() {
+    // Proper memory management (fix memory leaks)
+    _ratTailTexture?.dispose();
+    _processedImage?.dispose();
     _videoController?.dispose();
     _detectorService?.dispose();
     super.dispose();
@@ -258,37 +264,55 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
         backgroundColor: Colors.black,
       ),
       body: Center(
-        child: _isProcessing
-            ? const Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  CircularProgressIndicator(),
-                  SizedBox(height: 20),
-                  Text(
-                    'Detecting squirrels...',
-                    style: TextStyle(color: Colors.white),
-                  ),
-                ],
-              )
-            : widget.isVideo
-                ? _buildVideoPlayer()
-                : _buildImageViewer(),
+        child: _buildBody(),
       ),
-      bottomNavigationBar: Container(
-        color: Colors.black87,
-        padding: const EdgeInsets.all(16),
-        child: Text(
-          _detections.isEmpty
-              ? 'No squirrels detected'
-              : 'Found ${_detections.length} squirrel${_detections.length == 1 ? '' : 's'}!',
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 18,
-          ),
-          textAlign: TextAlign.center,
-        ),
-      ),
+      bottomNavigationBar: _buildBottomBar(),
     );
+  }
+
+  Widget _buildBody() {
+    if (_error != null) {
+      return Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const Icon(
+            Icons.error_outline,
+            color: Colors.red,
+            size: 64,
+          ),
+          const SizedBox(height: 20),
+          Text(
+            _error!,
+            style: const TextStyle(color: Colors.white),
+          ),
+          const SizedBox(height: 20),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Go Back'),
+          ),
+        ],
+      );
+    }
+
+    if (_isProcessing) {
+      return const Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          CircularProgressIndicator(),
+          SizedBox(height: 20),
+          Text(
+            'Detecting squirrels...',
+            style: TextStyle(color: Colors.white),
+          ),
+        ],
+      );
+    }
+
+    if (widget.isVideo) {
+      return _buildVideoPlayer();
+    } else {
+      return _buildImageViewer();
+    }
   }
 
   Widget _buildImageViewer() {
@@ -343,6 +367,23 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
           style: TextStyle(color: Colors.white70, fontSize: 14),
         ),
       ],
+    );
+  }
+
+  Widget _buildBottomBar() {
+    return Container(
+      color: Colors.black87,
+      padding: const EdgeInsets.all(16),
+      child: Text(
+        _detections.isEmpty
+            ? 'No squirrels detected'
+            : 'Found ${_detections.length} squirrel${_detections.length == 1 ? '' : 's'}!',
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 18,
+        ),
+        textAlign: TextAlign.center,
+      ),
     );
   }
 }
