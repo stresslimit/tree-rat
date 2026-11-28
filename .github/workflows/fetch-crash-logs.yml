@@ -1,0 +1,217 @@
+name: Fetch TestFlight Crash Logs
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to fetch crashes for (e.g., 1.0.7)'
+        required: false
+        default: '1.0.7'
+
+jobs:
+  fetch-crashes:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Setup Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+    
+    - name: Install dependencies
+      run: |
+        pip install pyjwt cryptography requests
+    
+    - name: Fetch Crash Diagnostics
+      env:
+        ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        ASC_KEY_CONTENT: ${{ secrets.ASC_API_KEY_CONTENT }}
+        TARGET_VERSION: ${{ github.event.inputs.version }}
+      run: |
+        python3 << 'PYTHON_SCRIPT'
+        import json
+        import time
+        import os
+        import jwt
+        import requests
+        from datetime import datetime, timedelta
+
+        # Get credentials from environment
+        key_id = os.environ['ASC_KEY_ID']
+        issuer_id = os.environ['ASC_ISSUER_ID']
+        private_key = os.environ['ASC_KEY_CONTENT']
+        target_version = os.environ.get('TARGET_VERSION', '1.0.7')
+
+        print(f"=== Fetching crash logs for version {target_version} ===\n")
+
+        # Create JWT token
+        expiration_time = int(time.time()) + (20 * 60)
+        headers = {
+            "alg": "ES256",
+            "kid": key_id,
+            "typ": "JWT"
+        }
+        payload = {
+            "iss": issuer_id,
+            "iat": int(time.time()),
+            "exp": expiration_time,
+            "aud": "appstoreconnect-v1"
+        }
+        
+        token = jwt.encode(payload, private_key, algorithm="ES256", headers=headers)
+        
+        auth_headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json"
+        }
+
+        # 1. Get apps
+        print("1. Fetching apps...")
+        response = requests.get(
+            "https://api.appstoreconnect.apple.com/v1/apps",
+            headers=auth_headers
+        )
+        response.raise_for_status()
+        apps = response.json()['data']
+        
+        # Find Tree Rat app
+        tree_rat_app = None
+        for app in apps:
+            if 'Tree Rat' in app['attributes']['name'] or 'tree_rat' in app['attributes']['bundleId']:
+                tree_rat_app = app
+                print(f"   Found app: {app['attributes']['name']} (ID: {app['id']})")
+                break
+        
+        if not tree_rat_app:
+            print("   ERROR: Tree Rat app not found!")
+            print(f"   Available apps: {[a['attributes']['name'] for a in apps]}")
+            exit(1)
+        
+        app_id = tree_rat_app['id']
+
+        # 2. Get builds for the app
+        print(f"\n2. Fetching builds for app {app_id}...")
+        response = requests.get(
+            f"https://api.appstoreconnect.apple.com/v1/apps/{app_id}/builds?limit=50",
+            headers=auth_headers
+        )
+        response.raise_for_status()
+        builds = response.json()['data']
+        
+        print(f"   Found {len(builds)} builds")
+        
+        # Find build matching target version
+        target_build = None
+        for build in builds:
+            version = build['attributes']['version']
+            print(f"   - Build: {version} (ID: {build['id']})")
+            if version == target_version:
+                target_build = build
+        
+        if not target_build:
+            print(f"\n   WARNING: Build {target_version} not found. Using most recent build.")
+            target_build = builds[0] if builds else None
+        
+        if not target_build:
+            print("   ERROR: No builds found!")
+            exit(1)
+        
+        build_id = target_build['id']
+        build_version = target_build['attributes']['version']
+        print(f"\n   Using build: {build_version} (ID: {build_id})")
+
+        # 3. Get diagnostic signatures (crash types)
+        print(f"\n3. Fetching diagnostic signatures...")
+        response = requests.get(
+            f"https://api.appstoreconnect.apple.com/v1/builds/{build_id}/diagnosticSignatures?limit=200",
+            headers=auth_headers
+        )
+        response.raise_for_status()
+        signatures = response.json()['data']
+        
+        print(f"   Found {len(signatures)} diagnostic signatures (crash types)")
+        
+        if len(signatures) == 0:
+            print("\n   ℹ️  No crashes reported yet for this build.")
+            print("   This could mean:")
+            print("   - The build hasn't been tested enough")
+            print("   - Crashes are still being processed by Apple (can take hours)")
+            print("   - The app isn't actually crashing")
+            exit(0)
+
+        # 4. Get detailed crash logs
+        print(f"\n4. Analyzing crash signatures...\n")
+        print("=" * 80)
+        
+        for idx, sig in enumerate(signatures, 1):
+            attrs = sig['attributes']
+            sig_id = sig['id']
+            
+            print(f"\n### CRASH #{idx} ###")
+            print(f"Signature ID: {sig_id}")
+            print(f"Crash Type: {attrs.get('signature', 'Unknown')}")
+            print(f"Weight: {attrs.get('weight', 0)} (crash frequency indicator)")
+            
+            # Get crash logs for this signature
+            try:
+                response = requests.get(
+                    f"https://api.appstoreconnect.apple.com/v1/diagnosticSignatures/{sig_id}/logs?limit=10",
+                    headers=auth_headers
+                )
+                response.raise_for_status()
+                logs = response.json()['data']
+                
+                print(f"Found {len(logs)} crash log(s)")
+                
+                # Print first crash log details
+                if logs:
+                    log = logs[0]
+                    log_attrs = log['attributes']
+                    
+                    # Try to get the actual crash text
+                    if 'crashLog' in log_attrs:
+                        print(f"\nCRASH LOG:")
+                        print("-" * 80)
+                        crash_text = log_attrs['crashLog']
+                        # Print first 2000 characters
+                        print(crash_text[:2000])
+                        if len(crash_text) > 2000:
+                            print(f"\n... (truncated, {len(crash_text)} total chars)")
+                    
+                    # Print other useful info
+                    if 'deviceType' in log_attrs:
+                        print(f"\nDevice: {log_attrs['deviceType']}")
+                    if 'osVersion' in log_attrs:
+                        print(f"OS Version: {log_attrs['osVersion']}")
+                    if 'timestamp' in log_attrs:
+                        print(f"Timestamp: {log_attrs['timestamp']}")
+                        
+            except Exception as e:
+                print(f"   Error fetching logs: {e}")
+            
+            print("=" * 80)
+
+        # 5. Save full output
+        output = {
+            'app': tree_rat_app,
+            'build': target_build,
+            'signatures': signatures,
+            'fetched_at': datetime.now().isoformat()
+        }
+        
+        with open('crash_diagnostics.json', 'w') as f:
+            json.dump(output, f, indent=2)
+        
+        print(f"\n✅ Full diagnostics saved to crash_diagnostics.json")
+        PYTHON_SCRIPT
+    
+    - name: Upload crash diagnostics
+      uses: actions/upload-artifact@v4
+      with:
+        name: crash-diagnostics
+        path: crash_diagnostics.json
+        retention-days: 30
