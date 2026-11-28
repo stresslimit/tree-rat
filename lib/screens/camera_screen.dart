@@ -457,11 +457,17 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   }
 
   @override
-  void dispose() async {
+  void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     
-    // Stop camera stream before disposal
-    await _stopCameraStream();
+    // Stop camera stream before disposal (synchronous - don't await)
+    try {
+      if (_cameraController?.value.isStreamingImages ?? false) {
+        _cameraController!.stopImageStream();
+      }
+    } catch (e, stackTrace) {
+      AppLogger.error('Error stopping camera stream in dispose', e, stackTrace);
+    }
     
     // Dispose resources properly (memory leak fix)
     _ratTailTexture?.dispose();
