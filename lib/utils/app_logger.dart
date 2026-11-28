@@ -1,4 +1,6 @@
+import 'dart:io' show Platform;
 import 'package:logger/logger.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 
 /// Centralized logging utility for the application
 class AppLogger {
@@ -7,10 +9,11 @@ class AppLogger {
       methodCount: 2,
       errorMethodCount: 8,
       lineLength: 120,
-      colors: true,
-      printEmojis: true,
+      colors: !Platform.isIOS || kDebugMode, // Disable colors on iOS release
+      printEmojis: !Platform.isIOS || kDebugMode, // Disable emojis on iOS release
       dateTimeFormat: DateTimeFormat.onlyTimeAndSinceStart,
     ),
+    level: kDebugMode ? Level.debug : Level.info, // Less verbose in release
   );
 
   /// Log debug message
