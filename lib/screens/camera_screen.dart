@@ -67,6 +67,8 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   }
 
   Future<void> _initialize() async {
+    if (!mounted) return;
+    
     setState(() {
       _isInitializing = true;
       _initializationError = null;
@@ -76,6 +78,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       // Request camera permission first
       final permissionResult = await AppPermissionHandler.requestCameraPermission();
       if (!permissionResult.isGranted) {
+        if (!mounted) return;
         setState(() {
           _isInitializing = false;
           _initializationError = permissionResult.message ?? 'Camera permission required';
@@ -89,11 +92,13 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         _loadRatTailTexture(),
       ]);
 
+      if (!mounted) return;
       setState(() {
         _isInitializing = false;
       });
     } catch (e, stackTrace) {
       AppLogger.error('Initialization failed', e, stackTrace);
+      if (!mounted) return;
       setState(() {
         _isInitializing = false;
         _initializationError = 'Failed to initialize camera';
@@ -239,6 +244,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   Future<void> _takePicture() async {
     if (_isCapturing || _cameraController == null) return;
     
+    if (!mounted) return;
     setState(() => _isCapturing = true);
     
     try {
@@ -269,7 +275,9 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         );
       }
     } finally {
-      setState(() => _isCapturing = false);
+      if (mounted) {
+        setState(() => _isCapturing = false);
+      }
     }
   }
 
@@ -293,7 +301,9 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         
         await _restartCameraStream();
         
-        setState(() => _isRecording = false);
+        if (mounted) {
+          setState(() => _isRecording = false);
+        }
       } catch (e, stackTrace) {
         AppLogger.error('Error stopping recording', e, stackTrace);
         if (mounted) {
@@ -310,7 +320,10 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         await _stopCameraStream();
         
         await _cameraController!.startVideoRecording();
-        setState(() => _isRecording = true);
+        
+        if (mounted) {
+          setState(() => _isRecording = true);
+        }
         
         AppLogger.info('Video recording started');
       } catch (e, stackTrace) {
@@ -346,6 +359,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       }
 
       // Show media type selection
+      if (!mounted) return;
       final result = await showDialog<String>(
         context: context,
         builder: (context) => AlertDialog(

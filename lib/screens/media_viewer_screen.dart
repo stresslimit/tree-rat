@@ -52,9 +52,11 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
       }
     } catch (e, stackTrace) {
       AppLogger.error('Failed to initialize media viewer', e, stackTrace);
-      setState(() {
-        _error = 'Failed to load media';
-      });
+      if (mounted) {
+        setState(() {
+          _error = 'Failed to load media';
+        });
+      }
     }
   }
 
@@ -80,15 +82,18 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
       AppLogger.info('Video initialized successfully');
     } catch (e, stackTrace) {
       AppLogger.error('Error initializing video', e, stackTrace);
-      setState(() {
-        _error = 'Failed to load video';
-      });
+      if (mounted) {
+        setState(() {
+          _error = 'Failed to load video';
+        });
+      }
     }
   }
 
   Future<void> _processImage() async {
     if (_isProcessing) return;
     
+    if (!mounted) return;
     setState(() {
       _isProcessing = true;
       _error = null;
@@ -352,6 +357,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                 size: 40,
               ),
               onPressed: () {
+                if (!mounted) return;
                 setState(() {
                   _videoController!.value.isPlaying
                       ? _videoController!.pause()
