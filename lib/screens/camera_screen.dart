@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 import 'package:camera/camera.dart';
+import 'package:path_provider/path_provider.dart';
 import '../main.dart';
 import '../services/detector_service.dart';
 import '../models/detection_result.dart';
@@ -19,6 +21,17 @@ class _CameraScreenState extends State<CameraScreen> {
   bool _isDetecting = false;
   List<DetectionResult> _detections = [];
   ui.Image? _ratTailTexture;
+  
+  // Camera controls
+  double _currentZoom = 1.0;
+  double _minZoom = 1.0;
+  double _maxZoom = 8.0;
+  double _baseZoom = 1.0;
+  double _currentExposure = 0.0;
+  double _minExposure = -4.0;
+  double _maxExposure = 4.0;
+  bool _isRecording = false;
+  bool _isCapturing = false;
 
   @override
   void initState() {
@@ -36,12 +49,21 @@ class _CameraScreenState extends State<CameraScreen> {
 
     _cameraController = CameraController(
       cameras[0],
-      ResolutionPreset.medium,
-      enableAudio: false,
+      ResolutionPreset.high,
+      enableAudio: true,
     );
 
     try {
       await _cameraController!.initialize();
+      
+      // Get zoom range
+      _minZoom = await _cameraController!.getMinZoomLevel();
+      _maxZoom = await _cameraController!.getMaxZoomLevel();
+      
+      // Get exposure range
+      _minExposure = await _cameraController!.getMinExposureOffset();
+      _maxExposure = await _cameraController!.getMaxExposureOffset();
+      
       if (!mounted) return;
       
       setState(() {});
@@ -59,15 +81,12 @@ class _CameraScreenState extends State<CameraScreen> {
   }
 
   Future<void> _loadRatTailTexture() async {
-    // Load the rat tail texture
-    // For MVP, we'll generate a simple texture programmatically
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
     final paint = Paint()
-      ..color = const Color(0xFFFFB6C1) // Pink/flesh color
+      ..color = const Color(0xFFFFB6C1)
       ..style = PaintingStyle.fill;
 
-    // Draw a simple tail shape
     canvas.drawRect(
       const Rect.fromLTWH(0, 0, 100, 300),
       paint,
@@ -98,6 +117,106 @@ class _CameraScreenState extends State<CameraScreen> {
     }
   }
 
+  void _handleScaleStart(ScaleStartDetails details) {
+    _baseZoom = _currentZoom;
+  }
+
+  Future<void> _handleScaleUpdate(ScaleUpdateDetails details) async {
+    final newZoom = (_baseZoom * details.scale).clamp(_minZoom, _maxZoom);
+    
+    if ((newZoom - _currentZoom).abs() > 0.1) {
+      await _cameraController?.setZoomLevel(newZoom);
+      setState(() {
+        _currentZoom = newZoom;
+      });
+    }
+  }
+
+  void _handleExposureDragStart(DragStartDetails details) {
+    // Start drag, current exposure stays
+  }
+
+  Future<void> _handleExposureDragUpdate(DragUpdateDetails details) async {
+    // Swipe up increases exposure, swipe down decreases
+    final delta = -details.delta.dy / 100; // Negative because y increases downward
+    final newExposure = (_currentExposure + delta).clamp(_minExposure, _maxExposure);
+    
+    if ((newExposure - _currentExposure).abs() > 0.1) {
+      await _cameraController?.setExposureOffset(newExposure);
+      setState(() {
+        _currentExposure = newExposure;
+      });
+    }
+  }
+
+  Future<void> _takePicture() async {
+    if (_isCapturing || _cameraController == null) return;
+    
+    setState(() => _isCapturing = true);
+    
+    try {
+      // Stop image stream temporarily
+      await _cameraController!.stopImageStream();
+      
+      final image = await _cameraController!.takePicture();
+      
+      // Show snackbar
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Photo saved: ${image.path}'),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+      
+      // Restart image stream
+      await _cameraController!.startImageStream(_processCameraImage);
+    } catch (e) {
+      print('Error taking picture: $e');
+    } finally {
+      setState(() => _isCapturing = false);
+    }
+  }
+
+  Future<void> _toggleRecording() async {
+    if (_cameraController == null) return;
+    
+    if (_isRecording) {
+      // Stop recording
+      try {
+        final video = await _cameraController!.stopVideoRecording();
+        
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Video saved: ${video.path}'),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        }
+        
+        // Restart image stream
+        await _cameraController!.startImageStream(_processCameraImage);
+        
+        setState(() => _isRecording = false);
+      } catch (e) {
+        print('Error stopping recording: $e');
+      }
+    } else {
+      // Start recording
+      try {
+        // Stop image stream during recording
+        await _cameraController!.stopImageStream();
+        
+        await _cameraController!.startVideoRecording();
+        setState(() => _isRecording = true);
+      } catch (e) {
+        print('Error starting recording: $e');
+      }
+    }
+  }
+
   @override
   void dispose() {
     _cameraController?.dispose();
@@ -117,58 +236,154 @@ class _CameraScreenState extends State<CameraScreen> {
 
     return Scaffold(
       backgroundColor: Colors.black,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          // Camera preview
-          CameraPreview(_cameraController!),
-          
-          // Detection overlay
-          CustomPaint(
-            painter: DetectionOverlayPainter(
-              detections: _detections,
-              ratTailTexture: _ratTailTexture,
-            ),
-          ),
-          
-          // Info overlay
-          Positioned(
-            top: 50,
-            left: 20,
-            right: 20,
-            child: Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.black54,
-                borderRadius: BorderRadius.circular(8),
+      body: GestureDetector(
+        onScaleStart: _handleScaleStart,
+        onScaleUpdate: _handleScaleUpdate,
+        onVerticalDragStart: _handleExposureDragStart,
+        onVerticalDragUpdate: _handleExposureDragUpdate,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // Camera preview
+            CameraPreview(_cameraController!),
+            
+            // Detection overlay
+            CustomPaint(
+              painter: DetectionOverlayPainter(
+                detections: _detections,
+                ratTailTexture: _ratTailTexture,
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
+            ),
+            
+            // Info overlay
+            Positioned(
+              top: 50,
+              left: 20,
+              right: 20,
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.black54,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text(
+                      'Tree Rat',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 24,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _detections.isEmpty
+                          ? 'Looking for squirrels...'
+                          : 'Squirrels detected: ${_detections.length}',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 14,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Zoom: ${_currentZoom.toStringAsFixed(1)}x | Exposure: ${_currentExposure.toStringAsFixed(1)}',
+                      style: const TextStyle(
+                        color: Colors.white60,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            
+            // Camera controls
+            Positioned(
+              bottom: 40,
+              left: 0,
+              right: 0,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
-                  const Text(
-                    'Tree Rat',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 24,
-                      fontWeight: FontWeight.bold,
+                  // Video button
+                  GestureDetector(
+                    onTap: _toggleRecording,
+                    child: Container(
+                      width: 60,
+                      height: 60,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: _isRecording ? Colors.red : Colors.white24,
+                        border: Border.all(color: Colors.white, width: 3),
+                      ),
+                      child: Icon(
+                        _isRecording ? Icons.stop : Icons.videocam,
+                        color: Colors.white,
+                        size: 30,
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _detections.isEmpty
-                        ? 'Looking for squirrels...'
-                        : 'Squirrels detected: ${_detections.length}',
-                    style: const TextStyle(
-                      color: Colors.white70,
-                      fontSize: 14,
+                  
+                  // Photo button
+                  GestureDetector(
+                    onTap: _isRecording ? null : _takePicture,
+                    child: Container(
+                      width: 80,
+                      height: 80,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: _isCapturing ? Colors.grey : Colors.white,
+                        border: Border.all(color: Colors.white, width: 4),
+                      ),
+                      child: _isCapturing
+                          ? const Padding(
+                              padding: EdgeInsets.all(20),
+                              child: CircularProgressIndicator(
+                                strokeWidth: 3,
+                                valueColor: AlwaysStoppedAnimation(Colors.black),
+                              ),
+                            )
+                          : const Icon(
+                              Icons.camera_alt,
+                              color: Colors.black,
+                              size: 40,
+                            ),
                     ),
                   ),
+                  
+                  // Placeholder for symmetry
+                  const SizedBox(width: 60, height: 60),
                 ],
               ),
             ),
-          ),
-        ],
+            
+            // Zoom hint
+            if (_currentZoom != _minZoom)
+              Positioned(
+                top: 150,
+                right: 20,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.black54,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    '${_currentZoom.toStringAsFixed(1)}x',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -195,7 +410,6 @@ class DetectionOverlayPainter extends CustomPainter {
       ..style = PaintingStyle.fill;
 
     for (final detection in detections) {
-      // Scale detection box to canvas size
       final rect = Rect.fromLTWH(
         detection.boundingBox.left * size.width,
         detection.boundingBox.top * size.height,
@@ -203,11 +417,9 @@ class DetectionOverlayPainter extends CustomPainter {
         detection.boundingBox.height * size.height,
       );
 
-      // Draw bounding box
       canvas.drawRect(rect, fillPaint);
       canvas.drawRect(rect, paint);
 
-      // Draw confidence label
       final textPainter = TextPainter(
         text: TextSpan(
           text: '${(detection.confidence * 100).toStringAsFixed(0)}%',
@@ -226,7 +438,6 @@ class DetectionOverlayPainter extends CustomPainter {
         Offset(rect.left, rect.top - 20),
       );
 
-      // Draw rat tail overlay on estimated tail position
       if (ratTailTexture != null && detection.tailSegment != null) {
         final tailRect = Rect.fromLTWH(
           detection.tailSegment!.left * size.width,
@@ -235,7 +446,6 @@ class DetectionOverlayPainter extends CustomPainter {
           detection.tailSegment!.height * size.height,
         );
 
-        // Draw the rat tail texture over the squirrel tail
         canvas.drawImageRect(
           ratTailTexture!,
           Rect.fromLTWH(0, 0, ratTailTexture!.width.toDouble(), 
