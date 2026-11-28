@@ -1,0 +1,26 @@
+name: Deploy to TestFlight
+on:
+  workflow_dispatch:
+jobs:
+  deploy-ios:
+    runs-on: macos-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: subosito/flutter-action@v2
+      with:
+        flutter-version: '3.50.1'
+    - run: flutter pub get
+    - name: Setup API Key
+      env:
+        ASC_KEY_CONTENT: ${{ secrets.ASC_API_KEY_CONTENT }}
+        ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      run: |
+        mkdir -p ~/private_keys
+        echo "$ASC_KEY_CONTENT" > ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
+        chmod 600 ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
+    - run: flutter build ipa --release --export-options-plist=ios/ExportOptions.plist
+    - name: Upload to TestFlight
+      env:
+        ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      run: xcrun altool --upload-app --type ios --file build/ios/ipa/tree_rat.ipa --apiKey ${ASC_KEY_ID} --apiIssuer ${ASC_ISSUER_ID}
