@@ -124,14 +124,56 @@ jobs:
         build_version = target_build['attributes']['version']
         print(f"\n   Using build: {build_version} (ID: {build_id})")
 
-        # 3. Get diagnostic signatures (crash types)
-        print(f"\n3. Fetching diagnostic signatures...")
-        response = requests.get(
-            f"https://api.appstoreconnect.apple.com/v1/builds/{build_id}/diagnosticSignatures?limit=200",
-            headers=auth_headers
-        )
-        response.raise_for_status()
-        signatures = response.json()['data']
+        # 3. Try multiple approaches to get crash data
+        print(f"\n3. Fetching diagnostic data...")
+        
+        # Try approach 1: Build-specific diagnostics
+        print("   Trying: Build diagnostic signatures...")
+        try:
+            response = requests.get(
+                f"https://api.appstoreconnect.apple.com/v1/builds/{build_id}/diagnosticSignatures?limit=200",
+                headers=auth_headers
+            )
+            response.raise_for_status()
+            signatures = response.json()['data']
+            print(f"   ✓ Found {len(signatures)} signatures via build endpoint")
+        except requests.exceptions.HTTPError as e:
+            if e.response.status_code == 404:
+                print(f"   ✗ Build diagnostics endpoint returned 404")
+                print("   This usually means no crashes have been processed yet.")
+                signatures = []
+            else:
+                raise
+        
+        # Try approach 2: App-level diagnostics  
+        if not signatures:
+            print("   Trying: App-level diagnostics...")
+            try:
+                response = requests.get(
+                    f"https://api.appstoreconnect.apple.com/v1/apps/{app_id}/perfPowerMetrics",
+                    headers=auth_headers
+                )
+                response.raise_for_status()
+                metrics = response.json().get('data', [])
+                print(f"   Found {len(metrics)} performance metrics")
+            except Exception as e:
+                print(f"   ✗ App metrics: {e}")
+        
+        # Try approach 3: Check build processing state
+        print("   Checking build processing state...")
+        try:
+            response = requests.get(
+                f"https://api.appstoreconnect.apple.com/v1/builds/{build_id}?include=betaAppReviewSubmission,betaBuildLocalizations",
+                headers=auth_headers
+            )
+            response.raise_for_status()
+            build_detail = response.json()['data']
+            attrs = build_detail['attributes']
+            print(f"   Build state: {attrs.get('processingState', 'unknown')}")
+            print(f"   Upload date: {attrs.get('uploadedDate', 'unknown')}")
+            print(f"   Expired: {attrs.get('expired', False)}")
+        except Exception as e:
+            print(f"   ✗ Build details: {e}")
         
         print(f"   Found {len(signatures)} diagnostic signatures (crash types)")
         
