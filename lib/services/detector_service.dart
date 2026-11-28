@@ -260,6 +260,36 @@ class DetectorService {
     );
   }
 
+  Future<List<DetectionResult>> detectSquirrelsInStaticImage(img.Image image) async {
+    if (!_isInitialized) return [];
+
+    try {
+      final detections = <DetectionResult>[];
+      
+      // Analyze image for squirrel-like features
+      final squirrelRegions = _findSquirrelColorRegions(image);
+      
+      for (final region in squirrelRegions) {
+        if (_isSquirrelShape(region, image)) {
+          final boundingBox = _regionToNormalizedRect(region, image.width, image.height);
+          final tailSegment = _estimateTailSegment(boundingBox);
+          
+          detections.add(DetectionResult(
+            boundingBox: boundingBox,
+            confidence: 0.88,
+            label: 'squirrel',
+            tailSegment: tailSegment,
+          ));
+        }
+      }
+      
+      return detections;
+    } catch (e) {
+      print('Error analyzing static image: $e');
+      return [];
+    }
+  }
+
   void dispose() {
     _isInitialized = false;
     _previousDetections.clear();

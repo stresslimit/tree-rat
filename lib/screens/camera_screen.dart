@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 import 'package:camera/camera.dart';
+import 'package:image_picker/image_picker.dart';
 import '../main.dart';
 import '../services/detector_service.dart';
 import '../models/detection_result.dart';
+import 'media_viewer_screen.dart';
 
 class CameraScreen extends StatefulWidget {
   const CameraScreen({super.key});
@@ -20,6 +23,7 @@ class _CameraScreenState extends State<CameraScreen> {
   bool _isDetecting = false;
   List<DetectionResult> _detections = [];
   ui.Image? _ratTailTexture;
+  final ImagePicker _imagePicker = ImagePicker();
   
   // Camera controls
   double _currentZoom = 2.5; // Start zoomed in for better squirrel spotting
@@ -290,6 +294,72 @@ class _CameraScreenState extends State<CameraScreen> {
     }
   }
 
+  Future<void> _pickFromGallery() async {
+    // Show options to pick image or video
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Choose Media'),
+        content: const Text('What would you like to pick from your gallery?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, 'image'),
+            child: const Text('Photo'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, 'video'),
+            child: const Text('Video'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
+    );
+
+    if (result == null) return;
+
+    try {
+      XFile? pickedFile;
+      
+      if (result == 'image') {
+        pickedFile = await _imagePicker.pickImage(
+          source: ImageSource.gallery,
+          maxWidth: 1920,
+          maxHeight: 1080,
+        );
+      } else {
+        pickedFile = await _imagePicker.pickVideo(
+          source: ImageSource.gallery,
+        );
+      }
+
+      if (pickedFile != null && mounted) {
+        // Navigate to media viewer
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (context) => MediaViewerScreen(
+              mediaFile: File(pickedFile!.path),
+              isVideo: result == 'video',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      print('Error picking from gallery: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
+  }
+
   @override
   void dispose() {
     _cameraController?.dispose();
@@ -428,8 +498,24 @@ class _CameraScreenState extends State<CameraScreen> {
                     ),
                   ),
                   
-                  // Placeholder for symmetry
-                  const SizedBox(width: 60, height: 60),
+                  // Gallery button
+                  GestureDetector(
+                    onTap: _isRecording ? null : _pickFromGallery,
+                    child: Container(
+                      width: 60,
+                      height: 60,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Colors.white24,
+                        border: Border.all(color: Colors.white, width: 3),
+                      ),
+                      child: const Icon(
+                        Icons.photo_library,
+                        color: Colors.white,
+                        size: 30,
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),

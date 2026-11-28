@@ -68,6 +68,8 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Tree Rat needs camera access to detect squirrels and apply rat tail effects</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Tree Rat needs access to your photos and videos to apply rat tail effects to squirrels</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 </dict>
