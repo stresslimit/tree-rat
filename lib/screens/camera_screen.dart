@@ -47,9 +47,26 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
 
   @override
   void initState() {
+    debugPrint('[CAMERA_SCREEN] initState called');
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _initialize();
+    
+    debugPrint('[CAMERA_SCREEN] Adding lifecycle observer...');
+    try {
+      WidgetsBinding.instance.addObserver(this);
+      debugPrint('[CAMERA_SCREEN] ✓ Lifecycle observer added');
+    } catch (e, stack) {
+      debugPrint('[CAMERA_SCREEN] ✗ Failed to add observer: $e');
+      debugPrint('[CAMERA_SCREEN] Stack: $stack');
+    }
+    
+    debugPrint('[CAMERA_SCREEN] Starting initialization...');
+    try {
+      _initialize();
+      debugPrint('[CAMERA_SCREEN] ✓ Initialization started');
+    } catch (e, stack) {
+      debugPrint('[CAMERA_SCREEN] ✗ FATAL: Initialization failed: $e');
+      debugPrint('[CAMERA_SCREEN] Stack: $stack');
+    }
   }
 
   @override
@@ -67,17 +84,34 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   }
 
   Future<void> _initialize() async {
-    if (!mounted) return;
+    debugPrint('[CAMERA_SCREEN._initialize] Starting async initialization');
     
-    setState(() {
-      _isInitializing = true;
-      _initializationError = null;
-    });
+    if (!mounted) {
+      debugPrint('[CAMERA_SCREEN._initialize] ✗ Widget not mounted, aborting');
+      return;
+    }
+    
+    debugPrint('[CAMERA_SCREEN._initialize] Setting initializing state...');
+    try {
+      setState(() {
+        _isInitializing = true;
+        _initializationError = null;
+      });
+      debugPrint('[CAMERA_SCREEN._initialize] ✓ State set to initializing');
+    } catch (e, stack) {
+      debugPrint('[CAMERA_SCREEN._initialize] ✗ setState failed: $e');
+      debugPrint('[CAMERA_SCREEN._initialize] Stack: $stack');
+      return;
+    }
 
     try {
       // Request camera permission first
+      debugPrint('[CAMERA_SCREEN._initialize] Requesting camera permission...');
       final permissionResult = await AppPermissionHandler.requestCameraPermission();
+      debugPrint('[CAMERA_SCREEN._initialize] Permission result: granted=${permissionResult.isGranted}');
+      
       if (!permissionResult.isGranted) {
+        debugPrint('[CAMERA_SCREEN._initialize] ✗ Camera permission denied: ${permissionResult.message}');
         if (!mounted) return;
         setState(() {
           _isInitializing = false;
@@ -85,19 +119,32 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         });
         return;
       }
+      debugPrint('[CAMERA_SCREEN._initialize] ✓ Camera permission granted');
 
+      debugPrint('[CAMERA_SCREEN._initialize] Starting parallel initialization...');
       await Future.wait([
         _initializeCamera(),
         _initializeDetector(),
         _loadRatTailTexture(),
       ]);
+      debugPrint('[CAMERA_SCREEN._initialize] ✓ All components initialized');
 
-      if (!mounted) return;
+      if (!mounted) {
+        debugPrint('[CAMERA_SCREEN._initialize] ✗ Widget unmounted after init');
+        return;
+      }
+      
+      debugPrint('[CAMERA_SCREEN._initialize] Setting initialized state...');
       setState(() {
         _isInitializing = false;
       });
+      debugPrint('[CAMERA_SCREEN._initialize] ✓ Initialization complete');
+      
     } catch (e, stackTrace) {
+      debugPrint('[CAMERA_SCREEN._initialize] ✗ FATAL: Initialization failed: $e');
+      debugPrint('[CAMERA_SCREEN._initialize] Stack: $stackTrace');
       AppLogger.error('Initialization failed', e, stackTrace);
+      
       if (!mounted) return;
       setState(() {
         _isInitializing = false;
@@ -147,14 +194,33 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   }
 
   Future<void> _initializeDetector() async {
-    _detectorService = DetectorService();
-    await _detectorService!.initialize();
+    debugPrint('[CAMERA_SCREEN._initializeDetector] Initializing detector service');
+    try {
+      _detectorService = DetectorService();
+      debugPrint('[CAMERA_SCREEN._initializeDetector] Detector service created, initializing...');
+      await _detectorService!.initialize();
+      debugPrint('[CAMERA_SCREEN._initializeDetector] ✓ Detector service initialized');
+    } catch (e, stack) {
+      debugPrint('[CAMERA_SCREEN._initializeDetector] ✗ FATAL: Detector init failed: $e');
+      debugPrint('[CAMERA_SCREEN._initializeDetector] Stack: $stack');
+      rethrow;
+    }
   }
 
   Future<void> _loadRatTailTexture() async {
-    _ratTailTexture = await TextureGenerator.generateRatTailTexture();
-    if (_ratTailTexture == null) {
-      AppLogger.warning('Failed to generate rat tail texture');
+    debugPrint('[CAMERA_SCREEN._loadRatTailTexture] Generating rat tail texture');
+    try {
+      _ratTailTexture = await TextureGenerator.generateRatTailTexture();
+      if (_ratTailTexture == null) {
+        debugPrint('[CAMERA_SCREEN._loadRatTailTexture] ✗ Texture generation returned null');
+        AppLogger.warning('Failed to generate rat tail texture');
+      } else {
+        debugPrint('[CAMERA_SCREEN._loadRatTailTexture] ✓ Texture generated: ${_ratTailTexture!.width}x${_ratTailTexture!.height}');
+      }
+    } catch (e, stack) {
+      debugPrint('[CAMERA_SCREEN._loadRatTailTexture] ✗ Texture generation failed: $e');
+      debugPrint('[CAMERA_SCREEN._loadRatTailTexture] Stack: $stack');
+      rethrow;
     }
   }
 
