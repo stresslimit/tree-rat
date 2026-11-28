@@ -1,9 +1,8 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 import 'package:camera/camera.dart';
-import 'package:path_provider/path_provider.dart';
 import '../main.dart';
 import '../services/detector_service.dart';
 import '../models/detection_result.dart';
@@ -23,10 +22,10 @@ class _CameraScreenState extends State<CameraScreen> {
   ui.Image? _ratTailTexture;
   
   // Camera controls
-  double _currentZoom = 1.0;
+  double _currentZoom = 2.5; // Start zoomed in for better squirrel spotting
   double _minZoom = 1.0;
   double _maxZoom = 8.0;
-  double _baseZoom = 1.0;
+  double _baseZoom = 2.5;
   double _currentExposure = 0.0;
   double _minExposure = -4.0;
   double _maxExposure = 4.0;
@@ -51,6 +50,7 @@ class _CameraScreenState extends State<CameraScreen> {
       cameras[0],
       ResolutionPreset.high,
       enableAudio: true,
+      imageFormatGroup: ImageFormatGroup.yuv420, // Best for ML processing
     );
 
     try {
@@ -60,9 +60,16 @@ class _CameraScreenState extends State<CameraScreen> {
       _minZoom = await _cameraController!.getMinZoomLevel();
       _maxZoom = await _cameraController!.getMaxZoomLevel();
       
+      // Set default zoom (zoomed in for squirrel spotting)
+      await _cameraController!.setZoomLevel(_currentZoom);
+      
       // Get exposure range
       _minExposure = await _cameraController!.getMinExposureOffset();
       _maxExposure = await _cameraController!.getMaxExposureOffset();
+      
+      // Optimize for smooth frame rate
+      await _cameraController!.setFocusMode(FocusMode.auto);
+      await _cameraController!.setExposureMode(ExposureMode.auto);
       
       if (!mounted) return;
       
@@ -81,19 +88,85 @@ class _CameraScreenState extends State<CameraScreen> {
   }
 
   Future<void> _loadRatTailTexture() async {
+    // Create realistic hairless rat tail texture
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
-    final paint = Paint()
-      ..color = const Color(0xFFFFB6C1)
+    
+    const tailWidth = 60.0;
+    const tailLength = 400.0;
+    
+    // Base flesh color (pinkish-gray, like real hairless rat)
+    final basePaint = Paint()
+      ..color = const Color(0xFFE8B4B8)
       ..style = PaintingStyle.fill;
-
-    canvas.drawRect(
-      const Rect.fromLTWH(0, 0, 100, 300),
-      paint,
-    );
-
+    
+    // Draw tapered tail shape (thicker at base, thin at tip)
+    final tailPath = Path();
+    tailPath.moveTo(tailWidth / 2, 0);
+    
+    // Curve the tail slightly for realism
+    for (double i = 0; i <= tailLength; i += 2) {
+      final progress = i / tailLength;
+      final width = tailWidth * (1 - progress * 0.85); // Taper to 15% at tip
+      final curve = 10 * math.sin(progress * 3.14159); // Slight S-curve
+      
+      if (i == 0) {
+        tailPath.lineTo(-width / 2 + curve, i);
+      } else {
+        tailPath.lineTo(-width / 2 + curve, i);
+      }
+    }
+    
+    for (double i = tailLength; i >= 0; i -= 2) {
+      final progress = i / tailLength;
+      final width = tailWidth * (1 - progress * 0.85);
+      final curve = 10 * math.sin(progress * 3.14159);
+      tailPath.lineTo(width / 2 + curve, i);
+    }
+    
+    tailPath.close();
+    
+    // Draw base tail
+    canvas.drawPath(tailPath, basePaint);
+    
+    // Add segmentation rings (rat tails have visible segments)
+    final ringPaint = Paint()
+      ..color = const Color(0xFFD09098)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    
+    for (double i = 20; i < tailLength; i += 15) {
+      final progress = i / tailLength;
+      final width = tailWidth * (1 - progress * 0.85);
+      final curve = 10 * math.sin(progress * 3.14159);
+      
+      canvas.drawLine(
+        Offset(-width / 2 + curve + tailWidth / 2, i),
+        Offset(width / 2 + curve + tailWidth / 2, i),
+        ringPaint,
+      );
+    }
+    
+    // Add slight shadows for depth
+    final shadowPaint = Paint()
+      ..color = const Color(0xFFC89098).withValues(alpha: 0.5)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3;
+    
+    for (double i = 0; i < tailLength; i += 1.5) {
+      final progress = i / tailLength;
+      final width = tailWidth * (1 - progress * 0.85);
+      final curve = 10 * math.sin(progress * 3.14159);
+      
+      canvas.drawLine(
+        Offset(width / 2 + curve + tailWidth / 2 - 1, i),
+        Offset(width / 2 + curve + tailWidth / 2 - 1, i + 1),
+        shadowPaint,
+      );
+    }
+    
     final picture = recorder.endRecording();
-    _ratTailTexture = await picture.toImage(100, 300);
+    _ratTailTexture = await picture.toImage(100, 400);
   }
 
   Future<void> _processCameraImage(CameraImage image) async {
@@ -446,15 +519,15 @@ class DetectionOverlayPainter extends CustomPainter {
           detection.tailSegment!.height * size.height,
         );
 
+        // Draw with better blending for seamless replacement
         canvas.drawImageRect(
           ratTailTexture!,
           Rect.fromLTWH(0, 0, ratTailTexture!.width.toDouble(), 
                        ratTailTexture!.height.toDouble()),
           tailRect,
-          Paint()..colorFilter = ColorFilter.mode(
-            Colors.pink.withValues(alpha: 0.7),
-            BlendMode.multiply,
-          ),
+          Paint()
+            ..filterQuality = FilterQuality.high
+            ..blendMode = BlendMode.srcOver,
         );
       }
     }
